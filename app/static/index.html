@@ -7,6 +7,9 @@
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="/static/app.css">
   <script src="/static/vendor/d3.v7.min.js"></script>
+  <script src="/static/vendor/dagre.min.js"></script>
+  <script src="/static/vendor/graphology.umd.min.js"></script>
+  <script src="/static/vendor/graphology-layout-forceatlas2.umd.js"></script>
 </head>
 <body>
   <header class="top">
@@ -53,12 +56,16 @@
 
     <section class="canvas" id="canvas">
       <div class="tools">
+        <label class="lay"><span class="lay-t">Layout</span>
+          <select id="layoutSel" aria-label="Graph layout"></select>
+          <select id="rankSel" aria-label="Rank direction" hidden><option value="TB">Top-down (TB)</option><option value="LR">Left-right (LR)</option></select>
+        </label>
         <button type="button" class="tg" data-tg="community" aria-pressed="false">Color by community</button>
         <button type="button" class="tg" data-tg="labels" aria-pressed="false">Edge labels</button>
         <button type="button" class="btn" data-act="clear">Clear</button>
         <div class="search"><input type="search" id="searchInput" placeholder="Find a node by name or ID" autocomplete="off" spellcheck="false"><div class="results" id="searchResults" hidden></div></div>
+        <div class="meta" id="meta"></div>
       </div>
-      <div class="meta" id="meta"></div>
       <div class="toast" id="toast" role="status" hidden></div>
       <div class="tip" id="tip" hidden></div>
       <div class="commkey" id="commKey" hidden></div>
@@ -86,6 +93,8 @@
     </div>
   </div>
 
+  <script src="/static/layout-core.js"></script>
+  <script src="/static/layouts.js"></script>
   <script src="/static/app.js"></script>
 </body>
 </html>

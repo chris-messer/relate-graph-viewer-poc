@@ -30,6 +30,18 @@
   // ---------- state ----------
   const nodes = new Map(), edges = new Map(), offLabels = new Set();
   let colorBy = 'label', selected = null, about = null, comm = new Map();
+  const LAYOUTS = {
+    force: { name: 'D3 Force', how: 'd3-force simulation (link springs, many-body charge, collision, weak centering) that keeps running while you drag. The default.' },
+    fr: { name: 'Fruchterman-Reingold', how: 'Self-contained JS: repulsion k²/d, attraction d²/k with k = √(area / n), 300 iterations with linear temperature cooling, grid-bucketed repulsion. Run to completion, then animated into place.' },
+    fa2: { name: 'ForceAtlas2', how: 'Vendored graphology + graphology-layout-forceatlas2 (MIT) in a Web Worker: 500 iterations up to 300 nodes, fewer above, with Barnes-Hut above 300 nodes; rescaled to a ~64 px median nearest-neighbour gap. Run to completion, then animated into place.' },
+    dagre: { name: 'Hierarchical', how: 'Vendored dagre (MIT) in a Web Worker: cycle removal, network-simplex ranking (tight-tree above 500 edges), crossing reduction, Brandes-Köpf coordinates. Rank direction top-down (TB) or left-right (LR).' },
+    circular: { name: 'Circular', how: 'Nodes on one circle, grouped by label (or by community when "Color by community" is on) so each group is a contiguous arc, ordered by degree.' },
+    grid: { name: 'Grid', how: 'Row-major grid sorted by label, then name.' },
+  };
+  const hashArgs = () => new URLSearchParams(location.hash.slice(1));
+  let layout = LAYOUTS[hashArgs().get('layout')] ? hashArgs().get('layout') : 'force';
+  let rankdir = hashArgs().get('rankdir') === 'LR' ? 'LR' : 'TB';
+  let layoutSeq = 0, tween = null, lastLayout = null;
   const canvas = $('canvas'), panel = $('panel'), legend = $('legend'), tip = $('tip'), meta = $('meta');
 
   // ---------- svg ----------
@@ -78,8 +90,7 @@
       if (!edges.has(e.id) && nodes.has(e.source) && nodes.has(e.target)) edges.set(e.id, { ...e, sid: e.source, tid: e.target });
     });
     update(merge ? 0.5 : 0.9);
-    fitOnEnd = true;
-    setTimeout(fit, merge ? 400 : 900);
+    if (layout === 'force') { fitOnEnd = true; setTimeout(fit, merge ? 400 : 900); }
   }
 
   function neighbors(id) {
@@ -136,15 +147,16 @@
         .on('dblclick', (ev, n) => { ev.stopPropagation(); expand(n); })
         .on('mouseenter', (ev, n) => showTip(ev, n)).on('mousemove', moveTip).on('mouseleave', hideTip)
         .call(d3.drag().clickDistance(4)
-          .on('start', (ev, n) => { if (!ev.active) sim.alphaTarget(0.25).restart(); n.fx = n.x; n.fy = n.y; hideTip(); })
-          .on('drag', (ev, n) => { n.fx = ev.x; n.fy = ev.y; })
-          .on('end', (ev, n) => { if (!ev.active) sim.alphaTarget(0); n.fx = null; n.fy = null; }));
+          .on('start', (ev, n) => { hideTip(); if (layout !== 'force') return; if (!ev.active) sim.alphaTarget(0.25).restart(); n.fx = n.x; n.fy = n.y; })
+          .on('drag', (ev, n) => { if (layout !== 'force') { n.x = ev.x; n.y = ev.y; ticked(); return; } n.fx = ev.x; n.fy = ev.y; })
+          .on('end', (ev, n) => { if (layout !== 'force') return; if (!ev.active) sim.alphaTarget(0); n.fx = null; n.fy = null; }));
       return g;
     });
     paint();
     sim.nodes(vn);
     sim.force('link').links(ve);
-    if (alpha > 0) sim.alpha(alpha).restart();
+    if (layout === 'force') { if (alpha > 0) sim.alpha(alpha).restart(); }
+    else if (alpha > 0) runLayout();
 
     const all = d3.rollup([...nodes.values()], v => v.length, n => n.label);
     const vis = d3.rollup(vn, v => v.length, n => n.label);
@@ -152,7 +164,7 @@
     const ck = $('commKey');
     ck.hidden = colorBy !== 'community' || !vn.length;
     ck.innerHTML = '<span>Communities (label propagation)</span>' + c.sizes.slice(0, 8).map((s, i) => `<span><i style="--c:${COMMC[i % COMMC.length]}"></i>${s}</span>`).join('') + (c.sizes.length > 8 ? `<span>+${c.sizes.length - 8} more</span>` : '');
-    meta.textContent = `${vn.length} nodes · ${ve.length} relationships on canvas`;
+    renderMeta(vn.length, ve.length);
     if (selected && !nodes.has(selected.id)) selected = null;
     select(selected);
   }
@@ -194,6 +206,89 @@
     const x0 = d3.min(vn, n => n.x - n.r), x1 = d3.max(vn, n => n.x + n.r), y0 = d3.min(vn, n => n.y - n.r), y1 = d3.max(vn, n => n.y + n.r);
     const k = Math.min(2, 0.88 * Math.min(W / Math.max(1, x1 - x0), (H - 110) / Math.max(1, y1 - y0)));
     svg.transition().duration(550).call(zoom.transform, d3.zoomIdentity.translate(W / 2, H / 2 + 10).scale(k).translate(-(x0 + x1) / 2, -(y0 + y1) / 2));
+  }
+
+  // ---------- layouts ----------
+  function renderMeta(nn, ne) {
+    const L = LAYOUTS[layout].name + (layout === 'dagre' ? ` ${rankdir}` : '');
+    const t = lastLayout && lastLayout.layout === layout && lastLayout.n === nn ? ` in ${fmtMs(lastLayout.ms)}${lastLayout.where ? ' (' + lastLayout.where + ')' : ''}` : '';
+    meta.textContent = `${nn} nodes · ${ne} relationships on canvas · layout: ${L}${t}`;
+  }
+  function tweenTo(pos, done) {
+    if (tween) tween.stop();
+    const vn = [...nodes.values()].filter(n => isVis(n) && pos.has(n.id));
+    const from = new Map(vn.map(n => [n.id, { x: n.x, y: n.y }]));
+    const ease = d3.easeCubicInOut, D = 600;
+    tween = d3.timer(el => {
+      const t = ease(Math.min(1, el / D));
+      vn.forEach(n => { const a = from.get(n.id), b = pos.get(n.id); n.x = a.x + (b.x - a.x) * t; n.y = a.y + (b.y - a.y) * t; n.vx = n.vy = 0; });
+      ticked();
+      if (el >= D) { tween.stop(); tween = null; if (done) done(); }
+    });
+    fitTo(pos);
+  }
+  function fitTo(pos) {
+    const vn = [...nodes.values()].filter(n => isVis(n) && pos.has(n.id));
+    if (!vn.length) return fit();
+    const W = canvas.clientWidth, H = canvas.clientHeight;
+    const x0 = d3.min(vn, n => pos.get(n.id).x - n.r), x1 = d3.max(vn, n => pos.get(n.id).x + n.r);
+    const y0 = d3.min(vn, n => pos.get(n.id).y - n.r), y1 = d3.max(vn, n => pos.get(n.id).y + n.r + 14);
+    const k = Math.max(0.08, Math.min(2, 0.9 * Math.min(W / Math.max(1, x1 - x0), (H - 110) / Math.max(1, y1 - y0))));
+    svg.transition().duration(600).call(zoom.transform, d3.zoomIdentity.translate(W / 2, H / 2 + 10).scale(k).translate(-(x0 + x1) / 2, -(y0 + y1) / 2));
+  }
+  async function runLayout() {
+    const seq = ++layoutSeq;
+    Layouts.cancel();
+    sim.stop();
+    nodes.forEach(n => { n.fx = n.fy = null; });
+    const vn = [...nodes.values()].filter(isVis);
+    if (!vn.length) return;
+    const vids = new Set(vn.map(n => n.id));
+    const ve = [...edges.values()].filter(e => vids.has(e.sid) && vids.has(e.tid)).map(e => ({ s: e.sid, t: e.tid }));
+    const input = vn.map(n => ({ id: n.id, label: n.label, r: n.r, caption: n.caption || '', group: colorBy === 'community' ? 'c' + (comm.get(n.id) ?? 0) : n.label }));
+    const t0 = performance.now();
+    let pos, where = null;
+    if (layout === 'fa2' || layout === 'dagre') {
+      meta.textContent = `${vn.length} nodes · ${ve.length} relationships on canvas · computing ${LAYOUTS[layout].name}…`;
+      if (layout === 'dagre' && ve.length > 800) toast(`Hierarchical on ${ve.length} relationships can take several seconds (runs in a Web Worker)`);
+    }
+    try {
+      if (layout === 'fr') pos = Layouts.fruchtermanReingold(input, ve);
+      else if (layout === 'fa2') { const r = await Layouts.forceAtlas2(input, ve); pos = r.pos; where = r.where; }
+      else if (layout === 'dagre') { const r = await Layouts.hierarchical(input, ve, { rankdir }); pos = r.pos; where = r.where + ', ' + r.ranker; }
+      else if (layout === 'circular') pos = Layouts.circular(input, ve);
+      else pos = Layouts.grid(input, ve);
+    } catch (e) { if (e.superseded) return; toast(`${LAYOUTS[layout].name} failed: ${e.message}`); console.error(e); return; }
+    if (seq !== layoutSeq) return;
+    const ms = performance.now() - t0;
+    lastLayout = { layout, n: vn.length, e: ve.length, ms, where, rankdir };
+    console.info(`[layout] ${layout}${layout === 'dagre' ? ' ' + rankdir : ''}: ${vn.length} nodes, ${ve.length} edges, ${ms.toFixed(1)} ms${where ? ' (' + where + ')' : ''}`);
+    renderMeta(vn.length, edgeSel.size());
+    renderLayoutBox();
+    tweenTo(pos);
+  }
+  function setLayout(next, dir) {
+    layout = LAYOUTS[next] ? next : 'force';
+    if (dir) rankdir = dir;
+    const h = new URLSearchParams(location.hash.slice(1));
+    h.set('layout', layout);
+    if (layout === 'dagre') h.set('rankdir', rankdir); else h.delete('rankdir');
+    history.replaceState(null, '', '#' + h.toString());
+    $('layoutSel').value = layout; $('rankSel').value = rankdir; $('rankSel').hidden = layout !== 'dagre';
+    if (layout === 'force') {
+      if (tween) { tween.stop(); tween = null; }
+      layoutSeq++; Layouts.cancel();
+      lastLayout = null;
+      renderMeta(sim.nodes().length, edgeSel.size());
+      renderLayoutBox();
+      fitOnEnd = true; sim.alpha(0.9).restart();
+    } else runLayout();
+  }
+  function renderLayoutBox() {
+    const box = $('layoutBox'); if (!box) return;
+    const t = lastLayout && lastLayout.layout === layout ? `Last run: ${lastLayout.n} nodes, ${lastLayout.e} edges in <b>${fmtMs(lastLayout.ms)}</b>${lastLayout.where ? ' (' + esc(lastLayout.where) + ')' : ''}.` : layout === 'force' ? 'Runs continuously; drag a node to pull on it.' : '';
+    box.innerHTML = `<p>Active layout: <b>${esc(LAYOUTS[layout].name)}${layout === 'dagre' ? ' (' + rankdir + ')' : ''}</b>. ${t} Pick a layout from the <b>Layout</b> menu above the canvas; the choice is kept in the URL (<code>#layout=${esc(layout)}${layout === 'dagre' ? '&amp;rankdir=' + rankdir : ''}</code>). Switching animates from the current positions (600 ms) and refits the view. Every layout is computed in the browser over the nodes on the canvas.</p>
+      <dl class="kv layouts">${Object.entries(LAYOUTS).map(([k, v]) => `<dt${k === layout ? ' class="cur"' : ''}>${esc(v.name)}</dt><dd>${esc(v.how)}</dd>`).join('')}</dl>`;
   }
 
   // ---------- selection / panel ----------
@@ -375,7 +470,7 @@
   canvas.querySelectorAll('.tg').forEach(b => b.addEventListener('click', () => {
     const on = b.getAttribute('aria-pressed') !== 'true';
     b.setAttribute('aria-pressed', String(on));
-    if (b.dataset.tg === 'community') { colorBy = on ? 'community' : 'label'; update(0); }
+    if (b.dataset.tg === 'community') { colorBy = on ? 'community' : 'label'; update(0); if (layout === 'circular') runLayout(); }
     if (b.dataset.tg === 'labels') svg.classed('show-el', on);
   }));
   canvas.querySelectorAll('[data-act]').forEach(b => b.addEventListener('click', () => {
@@ -393,6 +488,14 @@
   $('examples').innerHTML = EXAMPLES.map(q => `<button type="button" class="ex">${esc(q)}</button>`).join('');
   $('examples').querySelectorAll('.ex').forEach(b => b.onclick = () => { $('nlInput').value = b.textContent; ask(); });
   window.addEventListener('resize', () => fit());
+  $('layoutSel').innerHTML = Object.entries(LAYOUTS).map(([k, v]) => `<option value="${k}">${esc(v.name)}</option>`).join('');
+  $('layoutSel').value = layout; $('rankSel').value = rankdir; $('rankSel').hidden = layout !== 'dagre';
+  $('layoutSel').onchange = (ev) => setLayout(ev.target.value);
+  $('rankSel').onchange = (ev) => setLayout('dagre', ev.target.value);
+  window.addEventListener('hashchange', () => {
+    const h = hashArgs(), l = LAYOUTS[h.get('layout')] ? h.get('layout') : 'force', d = h.get('rankdir') === 'LR' ? 'LR' : 'TB';
+    if (l !== layout || (l === 'dagre' && d !== rankdir)) setLayout(l, d);
+  });
 
   // ---------- How this works ----------
   const modal = $('howModal');
@@ -602,13 +705,15 @@ INSERT INTO ${esc(fq)}.edges VALUES ('SUP-061', 'PRT-0001', 'SUPPLIES',
     $('foot').innerHTML = `<span><b>Viz</b> custom JS + D3 v7</span><span><b>Engine</b> Relate ${esc(a.store.relate_version)} in-process</span><span><b>Store</b> ${esc(a.store.volume_path)}</span><span><b>Opened</b> ${esc(a.store.open_mode)}</span><span><b>Guardrails</b> read-only · ${a.guardrails.statement_timeout_s}s timeout · row cap ≤ ${a.guardrails.max_row_limit}</span><span><b>Auth</b> ${esc(a.auth)}</span>`;
     $('howBody').innerHTML = `
       <div class="facts">
-        <div class="fact"><div class="k">Visualization</div><div class="v">Custom vanilla JavaScript + <b>D3 v7</b> (force-directed layout, zoom/pan, drag, click for details). D3 is vendored at <code>/static/vendor/d3.v7.min.js</code>. <b>No Neo4j Browser, Bloom or NVL.</b></div></div>
+        <div class="fact"><div class="k">Visualization</div><div class="v">Custom vanilla JavaScript + <b>D3 v7</b> (zoom/pan, drag, click for details) with six layouts: D3 force, Fruchterman-Reingold, ForceAtlas2, hierarchical (dagre), circular and grid. D3, dagre and graphology are vendored under <code>/static/vendor/</code>; no CDN. <b>No Neo4j Browser, Bloom or NVL.</b></div></div>
         <div class="fact"><div class="k">Graph engine</div><div class="v"><b>Relate ${esc(a.store.relate_version)}</b> (<code>relate-db</code>), an embedded Cypher database running <b>inside this app's Python process</b>. No database server. Every node on the canvas was fetched by it.</div></div>
         <div class="fact"><div class="k">Graph storage</div><div class="v">One Relate <code>.rl</code> file in a Unity Catalog volume:<br><code>${esc(a.store.volume_path)}</code><br>${esc(a.store.open_mode)}.</div></div>
         <div class="fact"><div class="k">NL2Cypher</div><div class="v">FMAPI endpoint <code>${esc(a.serving_endpoint)}</code>, bound as an app resource and called with the app's service principal. The prompt carries the live schema (labels, relationship types, property keys, known values) and examples; a Relate error is fed back once for a retry.</div></div>
         <div class="fact"><div class="k">Guardrails</div><div class="v"><b>Read-only</b> connection; <b>${a.guardrails.statement_timeout_s}s</b> statement timeout; fetch limit + 1 so truncation is reported (max <b>${a.guardrails.max_row_limit}</b>); ${esc(a.guardrails.blocked)} blocked.</div></div>
         <div class="fact"><div class="k">Data pipeline</div><div class="v">Delta tables <code>${esc(a.uc_schema)}.nodes</code> / <code>.edges</code> are the source of truth. The job <code>${esc(a.build_job)}</code> builds the <code>.rl</code> snapshot from them.</div></div>
       </div>
+      <h4>Graph layout</h4>
+      <div id="layoutBox"></div>
       <h4>Architecture</h4>
       ${archSvg(a)}
       ${ARCH_LEGEND(a)}
@@ -621,12 +726,14 @@ INSERT INTO ${esc(fq)}.edges VALUES ('SUP-061', 'PRT-0001', 'SUPPLIES',
       <li>Initial view: <code>${esc(a.initial_cypher.replace(/\n/g, ' '))}</code></li>
       <li>Running in a Databricks App: <b>${a.running_in_databricks_app ? 'yes' : 'no (local dev)'}</b>.</li></ul>`;
     if (!selected) renderPanel(null);
+    renderLayoutBox();
     refreshSnapshot();
   }
 
   // ---------- boot ----------
   api('/api/about').then(renderAbout).catch(e => { $('pills').innerHTML = `<span class="pill">about failed: ${esc(e.message)}</span>`; });
   renderPanel(null);
+  Layouts.warm();
   loadInitial();
   setInterval(refreshSnapshot, 60000);
 })();

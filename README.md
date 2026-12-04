@@ -5,9 +5,10 @@ A lightweight, Neo4j-free graph viewer that runs as a Databricks App:
 ![Supply-chain graph viewer with the initial graph rendered](docs/images/viewer-initial-graph.png)
 *The viewer on startup: 147 nodes from the 814-node supply chain, served by Relate inside the app.*
 
-- **Visualization**: custom vanilla JavaScript + **D3 v7** force-directed graph (colors by label or community,
-  zoom/pan, drag, click for details, double-click to expand neighbors, search). D3 is vendored in
-  `app/static/vendor/d3.v7.min.js`; no CDN, no Neo4j Browser/Bloom/NVL.
+- **Visualization**: custom vanilla JavaScript + **D3 v7** (colors by label or community, zoom/pan, drag, click
+  for details, double-click to expand neighbors, search) with six layouts: D3 force, Fruchterman-Reingold,
+  ForceAtlas2, hierarchical (dagre), circular and grid. D3, dagre and graphology are vendored in
+  `app/static/vendor/`; no CDN, no Neo4j Browser/Bloom/NVL.
 - **Graph engine**: [Relate](https://github.com/relatedb/relate) 1.5.0 (`relate-db`), an embedded Cypher database
   running **inside the app's Python (FastAPI) process**. No database server.
 - **Storage**: one Relate `.rl` file in a Unity Catalog volume:
@@ -70,6 +71,26 @@ flowchart LR
 The Apps runtime does not mount `/Volumes`, so at startup the app downloads the `.rl` with the Files API
 (`WorkspaceClient().files.download`) to `/tmp/relate_graph_poc/` and opens that copy read-only. If a runtime
 does expose `/Volumes`, the code opens the file in place. `/api/about` reports which path was taken.
+
+## Graph layouts
+
+Pick a layout from the **Layout** menu above the canvas. It applies to the nodes currently on the canvas, is kept
+in the URL hash (`#layout=fr`, `#layout=dagre&rankdir=LR`) so it survives a reload, and switching animates from the
+current positions to the new ones (600 ms) and refits the view. Zoom, pan, drag, click-to-inspect and neighbor
+highlighting work the same in every layout; in the static layouts a dragged node stays where you drop it. The
+**How this works** panel shows the active layout and its last run time.
+
+| Layout | How it is computed | Code | 147 nodes / 313 rels (initial view) | 814 nodes / 2,000 rels (max result) |
+|---|---|---|---|---|
+| D3 Force (default) | d3-force simulation: link springs, many-body charge, collision, weak centering; keeps running while you drag | D3 v7 (vendored) | continuous | continuous |
+| Fruchterman-Reingold | Repulsion k²/d, attraction d²/k, k = √(area / n), 300 iterations with linear temperature cooling, grid-bucketed repulsion (the paper's grid variant), then a short collision pass. Run to completion, then animated | self-contained (`static/layouts.js`) | ~40 ms | ~300 ms |
+| ForceAtlas2 | graphology-layout-forceatlas2: 500 iterations up to 300 nodes (fewer above), Barnes-Hut above 300 nodes, rescaled to a ~64 px nearest-neighbour gap, collision pass. Runs in a Web Worker | vendored graphology + graphology-layout-forceatlas2 | ~230 ms | ~1.0 s |
+| Hierarchical (TB / LR) | dagre: cycle removal, network-simplex ranking (tight-tree above 500 edges), crossing reduction, Brandes-Köpf coordinates. Runs in a Web Worker | vendored dagre | ~0.4-0.8 s | 14-18 s |
+| Circular | One circle, grouped by label (or by community when "Color by community" is on) so groups are contiguous arcs, ordered by degree | self-contained | <1 ms | ~3 ms |
+| Grid | Row-major grid sorted by label, then name | self-contained | <1 ms | ~1 ms |
+
+Timings were measured in Chrome on a laptop with the 814-node demo graph and are logged to the browser console
+(`[layout] ...`). FR and FA2 start from a deterministic spiral, so the same subgraph gets the same layout.
 
 ## Demo data
 
@@ -226,4 +247,23 @@ cd app && RELATE_RL_LOCAL_PATH=../data/supply_chain.rl python -m uvicorn main:ap
   nodes on the canvas.
 - One Relate connection, used by a single worker thread (Relate connections are `threadsafety = 1`), so queries
   are serialized. That's fine for a POC, but a real deployment would need a pool of read-only connections.
+- Hierarchical (dagre) layout is fine on typical query results (well under a second for ~150 nodes) but takes
+  14-18 s on the largest result (814 nodes, 2,000 relationships). It runs in a Web Worker, so the page stays
+  responsive, and switching layouts cancels it. Wide ranks (87 parts in one layer) also make it very wide.
 - Telemetry: `RELATE_TELEMETRY=off` is set in the app env, the job code and local scripts.
+
+## Acknowledgements
+
+Vendored in `app/static/vendor/` (license texts for the layout libraries in `app/static/vendor/licenses/`):
+
+- [D3](https://d3js.org) 7.9.0, Copyright 2010-2023 Mike Bostock. ISC.
+- [dagre](https://github.com/dagrejs/dagre) 3.1.4 (`@dagrejs/dagre`, bundles `@dagrejs/graphlib`), Copyright (c) 2012-2014 Chris Pettitt. MIT.
+- [graphology](https://graphology.github.io) 0.26.0, Copyright (c) 2016-2021 Guillaume Plique. MIT.
+- [graphology-layout-forceatlas2](https://github.com/graphology/graphology/tree/master/src/layout-forceatlas2) 0.10.1
+  and the two `graphology-utils` 2.5.2 helpers it uses (`is-graph`, `getters`), Copyright (c) 2016-2021
+  Guillaume Plique. MIT. The unmodified CommonJS sources are wrapped in a small module loader in
+  `graphology-layout-forceatlas2.umd.js` so it loads with a plain `<script>` tag and in the Web Worker.
+
+ForceAtlas2 is described in Jacomy et al., "ForceAtlas2, a Continuous Graph Layout Algorithm for Handy Network
+Visualization Designed for the Gephi Software", PLoS ONE 2014. Fruchterman-Reingold follows Fruchterman and
+Reingold, "Graph Drawing by Force-directed Placement", Software: Practice and Experience 1991.
