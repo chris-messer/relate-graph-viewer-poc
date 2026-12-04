@@ -15,7 +15,8 @@ A lightweight, Neo4j-free graph viewer that runs as a Databricks App:
 - **NL2Cypher**: questions are turned into Cypher by the FMAPI endpoint `databricks-claude-sonnet-5-5`, bound to the
   app as a resource and called with the app's service principal. The prompt includes the live graph schema
   (labels, relationship types, property keys and types, known categorical values) and example queries. If Relate
-  rejects the query, the error is fed back once for a retry.
+  rejects the query, the error is fed back once for a retry. Rankings and aggregates return the ranked nodes and
+  their relationships plus the metric as a scalar column, so they are drawn as a graph; the metric shows in the table only.
 - **Guardrails**: the store is opened `read_only=True`; per-statement timeout (10 s); results fetched with
   `fetchmany(limit + 1)` so truncation is reported (max 2,000 rows); `LOAD CSV` and non-`db.*` procedures blocked.
 - **Self-documenting UI**: the header, footer and the **How this works** panel show the engine, the real volume

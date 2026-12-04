@@ -16,8 +16,9 @@ EXAMPLES = [
      "MATCH (s:Supplier)-[r:SUPPLIES]->(p:Part {critical: true}) WITH p, collect(r) AS rs, collect(s) AS ss "
      "WHERE size(rs) = 1 RETURN p, rs[0] AS r, ss[0] AS s LIMIT 100"),
     ("Top 10 customers by units ordered",
-     "MATCH (c:Customer)-[o:ORDERS]->(:Product) RETURN c.name AS customer, sum(o.units_ytd) AS units "
-     "ORDER BY units DESC LIMIT 10"),
+     "MATCH (c:Customer)-[o:ORDERS]->(:Product) WITH c, sum(o.units_ytd) AS total_units "
+     "ORDER BY total_units DESC LIMIT 10 MATCH (c)-[o2:ORDERS]->(p:Product) "
+     "RETURN c, o2, p, total_units ORDER BY total_units DESC LIMIT 300"),
     ("How does the Leipzig plant reach customers?",
      "MATCH p = (:Plant {city: 'Leipzig'})-[:SHIPS_TO]->(:DistributionCenter)-[:SERVES]->(:Customer) RETURN p LIMIT 150"),
 ]
@@ -51,7 +52,13 @@ Rules:
 - Use only the labels, relationship types, directions and property names in the schema above. String matching on
   names: prefer exact values when the question gives them, else toLower(x.name) CONTAINS toLower('...').
 - When the question is about entities or connections, RETURN nodes, relationships or paths (e.g. RETURN p for
-  MATCH p = ...) so they can be drawn as a graph. For counts/rankings, return scalar columns.
+  MATCH p = ...) so they can be drawn as a graph.
+- Rankings and aggregates ("top N", "most", "highest", sums, counts per entity) are also drawn as a graph whenever
+  the ranked entities have relationships worth drawing: rank in a WITH (aggregate, ORDER BY, LIMIT N), then MATCH
+  the ranked entities' relationships and neighbours again and RETURN the nodes, the relationships and the metric as
+  an extra scalar column (e.g. RETURN c, o2, p, total_units). The metric column is shown in the table only; it is
+  not drawn on the graph. Return scalar columns only for pure counts or questions that ask only for a number, with
+  no entities involved (e.g. "how many parts are there?").
 - Always include LIMIT (at most {limit}).
 
 Examples:
