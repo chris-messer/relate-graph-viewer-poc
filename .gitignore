@@ -1,0 +1,14 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.env
+.env.*
+.databricks/
+.DS_Store
+.idea/
+.vscode/
+# local build output (the job writes the real .rl to the UC volume)
+data/
+*.rl
+*.whl

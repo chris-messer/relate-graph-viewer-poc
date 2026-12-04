@@ -1,0 +1,38 @@
+resources:
+  jobs:
+    build_graph:
+      name: relate_graph_poc_build_graph
+      description: Generate demo supply-chain data into Delta, then build the Relate .rl from those tables into the UC volume.
+      environments:
+        - environment_key: relate
+          spec:
+            environment_version: "3"
+            dependencies:
+              - ${var.relate_requirement}
+      tasks:
+        - task_key: write_delta
+          environment_key: relate
+          spark_python_task:
+            python_file: ../graph_build/job_write_delta.py
+            parameters:
+              - --src
+              - ${workspace.file_path}/graph_build
+              - --catalog
+              - ${var.catalog}
+              - --schema
+              - ${resources.schemas.relate_graph_poc.name}
+        - task_key: build_rl
+          depends_on:
+            - task_key: write_delta
+          environment_key: relate
+          spark_python_task:
+            python_file: ../graph_build/job_build_rl.py
+            parameters:
+              - --src
+              - ${workspace.file_path}/graph_build
+              - --catalog
+              - ${var.catalog}
+              - --schema
+              - ${resources.schemas.relate_graph_poc.name}
+              - --rl-path
+              - /Volumes/${var.catalog}/${var.schema}/${var.volume}/${var.rl_file}

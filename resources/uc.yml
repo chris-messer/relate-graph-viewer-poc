@@ -1,0 +1,14 @@
+resources:
+  schemas:
+    relate_graph_poc:
+      catalog_name: ${var.catalog}
+      name: ${var.schema}
+      comment: Relate graph viewer POC (Delta source tables + .rl volume). Safe to drop.
+
+  volumes:
+    graph:
+      catalog_name: ${var.catalog}
+      schema_name: ${resources.schemas.relate_graph_poc.name}
+      name: ${var.volume}
+      volume_type: MANAGED
+      comment: Holds the Relate .rl graph store read by the app.

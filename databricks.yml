@@ -1,0 +1,31 @@
+bundle:
+  name: relate-graph-viewer-poc
+
+include:
+  - resources/*.yml
+
+variables:
+  catalog:
+    description: Existing catalog that holds the POC schema
+    default: messer_sandbox_catalog
+  schema:
+    description: New schema created by this bundle
+    default: relate_graph_poc
+  volume:
+    description: Volume that stores the Relate .rl file
+    default: graph
+  rl_file:
+    default: supply_chain.rl
+  serving_endpoint:
+    description: FMAPI chat endpoint used for NL2Cypher
+    default: databricks-claude-sonnet-5-5
+  relate_requirement:
+    description: pip requirement for relate-db in the serverless build job
+    default: relate-db==1.5.0
+
+targets:
+  sandbox:
+    default: true
+    # Workspace host comes from the CLI profile: databricks bundle deploy -p <profile>
+    workspace:
+      root_path: /Workspace/Users/${workspace.current_user.userName}/.bundle/${bundle.name}/${bundle.target}

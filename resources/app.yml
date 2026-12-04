@@ -1,0 +1,35 @@
+resources:
+  apps:
+    relate_graph_viewer:
+      name: relate-graph-viewer-poc
+      description: Graph viewer POC - Relate embedded Cypher + D3, NL2Cypher via FMAPI (Neo4j replacement)
+      source_code_path: ../app
+      config:
+        command: ["python", "-m", "uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"]
+        env:
+          - name: RELATE_TELEMETRY
+            value: "off"
+          - name: SERVING_ENDPOINT
+            value_from: serving-endpoint
+          - name: RELATE_RL_VOLUME_PATH
+            value: /Volumes/${var.catalog}/${var.schema}/${var.volume}/${var.rl_file}
+          - name: UC_SCHEMA
+            value: ${var.catalog}.${var.schema}
+          - name: RELATE_STATEMENT_TIMEOUT_S
+            value: "10"
+          - name: RELATE_MAX_ROW_LIMIT
+            value: "2000"
+          - name: GRAPH_BUILD_DESCRIPTION
+            value: "Databricks job relate_graph_poc_build_graph (serverless, in this bundle): generate data, write Delta tables, read them back, build the .rl with relate-db, copy it into the UC volume"
+      resources:
+        - name: serving-endpoint
+          description: FMAPI chat model for NL2Cypher
+          serving_endpoint:
+            name: ${var.serving_endpoint}
+            permission: CAN_QUERY
+        - name: graph-volume
+          description: UC volume holding the Relate .rl store
+          uc_securable:
+            securable_full_name: ${resources.volumes.graph.catalog_name}.${resources.volumes.graph.schema_name}.${resources.volumes.graph.name}
+            securable_type: VOLUME
+            permission: READ_VOLUME

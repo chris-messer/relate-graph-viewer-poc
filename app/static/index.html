@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Relate graph viewer · POC</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/static/app.css">
+  <script src="/static/vendor/d3.v7.min.js"></script>
+</head>
+<body>
+  <header class="top">
+    <div class="brand">
+      <span class="eyebrow">Proof of concept · Databricks App</span>
+      <h1>Supply-chain graph viewer <span class="sub">Relate (embedded Cypher) + D3, no Neo4j</span></h1>
+    </div>
+    <div class="pills" id="pills"></div>
+    <button type="button" class="btn primary" id="howBtn" aria-haspopup="dialog">How this works</button>
+  </header>
+
+  <main class="layout">
+    <aside class="left">
+      <section class="card">
+        <div class="sec">Ask in plain English <small id="modelName"></small></div>
+        <textarea id="nlInput" rows="3" placeholder="e.g. Which suppliers in China supply critical parts for products made in Monterrey?"></textarea>
+        <div class="examples" id="examples"></div>
+        <div class="row">
+          <label class="lim">Row cap <input type="number" id="limitInput" min="1" max="2000" value="300"></label>
+          <label class="chk"><input type="checkbox" id="mergeChk"> Add to canvas</label>
+          <button type="button" class="btn primary" id="askBtn">Ask</button>
+        </div>
+      </section>
+      <section class="card">
+        <div class="sec">Cypher <small>runs read-only on Relate</small></div>
+        <textarea id="cypherInput" rows="6" spellcheck="false" class="mono"></textarea>
+        <div class="row">
+          <button type="button" class="btn" id="initBtn">Initial graph</button>
+          <button type="button" class="btn primary" id="runBtn">Run Cypher</button>
+        </div>
+      </section>
+      <section class="card" id="statsCard">
+        <div class="sec">Last query</div>
+        <div id="stats" class="stats"><span class="muted">Loading the initial subgraph…</span></div>
+        <div id="errBox" class="err" hidden></div>
+        <details id="attemptsBox" hidden><summary>Model attempts</summary><div id="attempts"></div></details>
+      </section>
+      <section class="card grow">
+        <div class="sec">Rows <small id="rowsMeta"></small></div>
+        <div class="tablewrap"><table id="rowsTable"></table></div>
+      </section>
+    </aside>
+
+    <section class="canvas" id="canvas">
+      <div class="tools">
+        <button type="button" class="tg" data-tg="community" aria-pressed="false">Color by community</button>
+        <button type="button" class="tg" data-tg="labels" aria-pressed="false">Edge labels</button>
+        <button type="button" class="btn" data-act="clear">Clear</button>
+        <div class="search"><input type="search" id="searchInput" placeholder="Find a node by name or ID" autocomplete="off" spellcheck="false"><div class="results" id="searchResults" hidden></div></div>
+      </div>
+      <div class="meta" id="meta"></div>
+      <div class="toast" id="toast" role="status" hidden></div>
+      <div class="tip" id="tip" hidden></div>
+      <div class="commkey" id="commKey" hidden></div>
+      <div class="legend" id="legend" aria-label="Node labels (click to show or hide)"></div>
+      <div class="zoom">
+        <button type="button" class="btn" data-act="zin" aria-label="Zoom in">+</button>
+        <button type="button" class="btn" data-act="zout" aria-label="Zoom out">&minus;</button>
+        <button type="button" class="btn" data-act="fit" aria-label="Fit graph to view">&#x2922;</button>
+      </div>
+      <div class="hint">Drag nodes · scroll to zoom · click for details · double-click to expand neighbors</div>
+    </section>
+
+    <aside class="panel" id="panel" aria-live="polite"></aside>
+  </main>
+
+  <footer class="foot" id="foot"></footer>
+
+  <div class="modal" id="howModal" hidden>
+    <div class="backdrop" data-close></div>
+    <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="howTitle">
+      <button type="button" class="x" data-close aria-label="Close">&times;</button>
+      <span class="eyebrow">How this works</span>
+      <h2 id="howTitle">A Neo4j-free graph viewer, end to end on Databricks</h2>
+      <div id="howBody"></div>
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
