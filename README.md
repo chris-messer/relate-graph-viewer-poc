@@ -2,6 +2,9 @@
 
 A lightweight, Neo4j-free graph viewer that runs as a Databricks App:
 
+![Supply-chain graph viewer with the initial graph rendered](docs/images/viewer-initial-graph.png)
+*The viewer on startup: 147 nodes from the 814-node supply chain, served by Relate inside the app.*
+
 - **Visualization**: custom vanilla JavaScript + **D3 v7** force-directed graph (colors by label or community,
   zoom/pan, drag, click for details, double-click to expand neighbors, search). D3 is vendored in
   `app/static/vendor/d3.v7.min.js`; no CDN, no Neo4j Browser/Bloom/NVL.
@@ -19,7 +22,13 @@ A lightweight, Neo4j-free graph viewer that runs as a Databricks App:
   path, how the store was opened, the endpoint name, the guardrails and an inline SVG architecture diagram. Each
   query shows its Cypher, row count, truncation, Relate engine time and model time.
 
+![Natural-language question turned into Cypher, with the result graph and last-query stats](docs/images/nl-question-to-cypher.png)
+*A plain-English question, the Cypher the model generated, the result graph, and the engine and model timings.*
+
 ## Architecture
+
+![Architecture diagram from the app's How this works panel](docs/images/architecture-diagram.png)
+*The architecture diagram as drawn in the app (runtime lane on top, data lane below); the Mermaid version follows.*
 
 ```mermaid
 flowchart LR
@@ -72,6 +81,11 @@ each with a few properties.
 
 The same diagram is drawn as inline SVG in the app's **How this works** panel.
 
+![Sequence diagram from the app's How this works panel](docs/images/sequence-diagram.png)
+*The in-app sequence diagram: build or refresh, startup or reload, and an NL question with its retry path.*
+
+Mermaid version:
+
 ```mermaid
 sequenceDiagram
     autonumber
@@ -123,6 +137,9 @@ sequenceDiagram
 ## How the graph gets updated
 
 **Delta tables are the source of truth. The `.rl` is a derived, read-only snapshot of them.**
+
+![How the graph gets updated, from the app's How this works panel](docs/images/how-the-graph-gets-updated.png)
+*The same steps as shown in the app, including the note on what is incremental.*
 
 1. **Change the Delta tables.** Any SQL works (INSERT, UPDATE, MERGE, or a pipeline that writes them):
 
