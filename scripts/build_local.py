@@ -10,9 +10,11 @@ Databricks job builds from the Delta tables (see resources/build_graph_job.yml).
 the job is the normal path.
 """
 import argparse
+import json
 import os
 import subprocess
 import sys
+import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "graph_build"))
@@ -30,7 +32,12 @@ def main():
     args = ap.parse_args()
     os.makedirs(os.path.dirname(args.out), exist_ok=True)
     nodes, edges = generate()
-    print(build_rl(nodes, edges, args.out))
+    stats = build_rl(nodes, edges, args.out)
+    stats["built_at_utc"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    stats["source_tables"] = ["(local generator, no Delta)"]
+    with open(os.path.splitext(args.out)[0] + ".manifest.json", "w") as f:
+        json.dump(stats, f, indent=2)
+    print(stats)
     if args.upload:
         profile = os.environ.get("DATABRICKS_PROFILE", "messer-sandbox")
         subprocess.run(["databricks", "fs", "cp", "--overwrite", args.out, f"dbfs:{VOLUME_RL}", "-p", profile], check=True)

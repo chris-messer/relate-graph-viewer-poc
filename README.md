@@ -21,19 +21,41 @@ A lightweight, Neo4j-free graph viewer that runs as a Databricks App:
 
 ## Architecture
 
+```mermaid
+flowchart LR
+    subgraph RT[Runtime lane]
+        direction LR
+        UI["Browser<br/>index.html + app.js, D3 v7 (vendored)"]
+        subgraph APP[Databricks App: one Python process]
+            direction TB
+            API["FastAPI (uvicorn)<br/>/api/graph /api/cypher /api/nl2cypher /api/reload"]
+            RL["Relate (embedded)<br/>relate-db 1.5.0, read-only"]
+            NL["NL2Cypher<br/>schema-grounded prompt, one retry"]
+            API --> RL
+            API --> NL
+            NL -- "3" --> RL
+        end
+        FM["FMAPI endpoint<br/>databricks-claude-sonnet-5-5"]
+        UI <-- "1" --> API
+        NL <-- "2" --> FM
+    end
+    subgraph DL[Data lane]
+        direction LR
+        DT["Delta tables (source of truth)<br/>relate_graph_poc.nodes / .edges"]
+        JB["Build job (serverless)<br/>Spark reads Delta, relate-db builds .rl"]
+        VO["UC Volume (.rl snapshot)<br/>.../relate_graph_poc/graph/supply_chain.rl"]
+        DT -- "A" --> JB -- "B" --> VO
+    end
+    VO -- "C: Files API download at startup or Reload" --> RL
 ```
-Browser (index.html + app.js + D3 v7)
-   │ HTTPS JSON
-   ▼
-Databricks App container ─ one Python process
-   FastAPI ─ /api/graph  /api/cypher  /api/nl2cypher  /api/expand/{id}  /api/search  /api/schema  /api/about
-     ├─ Relate (embedded, read-only)  ◄── startup: .rl downloaded from the UC volume (Files API, READ_VOLUME)
-     └─ NL2Cypher ──► FMAPI serving endpoint databricks-claude-sonnet-5-5 (CAN_QUERY, app service principal)
 
-Delta tables (source of truth)                     Build job (serverless, in this bundle)
-  messer_sandbox_catalog.relate_graph_poc.nodes  ─►  Spark reads Delta → relate-db builds .rl on local disk
-  messer_sandbox_catalog.relate_graph_poc.edges      → copied into /Volumes/.../graph/supply_chain.rl
-```
+1. Browser and FastAPI exchange HTTPS JSON (graph, Cypher, NL questions, reload).
+2. NL2Cypher sends a schema-grounded prompt to `databricks-claude-sonnet-5-5` and gets Cypher back (app service principal, CAN_QUERY).
+3. Cypher runs on Relate: read-only, 10 s timeout, fetch limit + 1 to report truncation.
+
+- **A.** The build job reads the Delta tables with serverless Spark.
+- **B.** relate-db writes the `.rl` on local disk; it is copied into the volume with a manifest.
+- **C.** The app downloads the `.rl` (Files API, READ_VOLUME) and opens it read-only, at startup or on Reload.
 
 The Apps runtime does not mount `/Volumes`, so at startup the app downloads the `.rl` with the Files API
 (`WorkspaceClient().files.download`) to `/tmp/relate_graph_poc/` and opens that copy read-only. If a runtime
@@ -46,30 +68,107 @@ does expose `/Volumes`, the code opens the file in place. `/api/about` reports w
 3,226 relationships (`SUPPLIES`, `SUPPLIES_TO` tier-2 → tier-1, `USED_IN`, `MADE_AT`, `SHIPS_TO`, `SERVES`, `ORDERS`),
 each with a few properties.
 
-## Building the graph (Delta → .rl)
+## Sequence: build, load, query
 
-The DAB job `relate_graph_poc_build_graph` (`resources/build_graph_job.yml`, serverless, `relate-db==1.5.0`) has two tasks:
+The same diagram is drawn as inline SVG in the app's **How this works** panel.
 
-1. `write_delta`: generates the data and writes `nodes(id, label, name, props_json)` and
-   `edges(src, dst, type, props_json)` as Delta tables in `messer_sandbox_catalog.relate_graph_poc`.
-2. `build_rl`: reads those tables back with Spark, builds the store with `graph_build/rl_builder.py`
-   (uniqueness constraints on `id`, batched `UNWIND ... CREATE`), writes it on local disk, copies it to the
-   volume, and writes `supply_chain.manifest.json` next to it.
+```mermaid
+sequenceDiagram
+    autonumber
+    participant UI as Browser UI (D3 v7)
+    participant BE as App backend (FastAPI)
+    participant RL as Relate (embedded)
+    participant FM as FMAPI endpoint
+    participant FA as Files API
+    participant VO as UC Volume (.rl)
+    participant JB as Build job (serverless Spark)
+    participant DT as Delta tables
 
-```bash
-databricks bundle run build_graph -p messer-sandbox
-databricks bundle run relate_graph_viewer -p messer-sandbox   # restart so the app reloads the new .rl
+    rect rgba(110,131,138,0.12)
+    note over JB,DT: A. Build or refresh: job relate_graph_poc_build_graph
+    JB->>DT: spark.table(nodes), spark.table(edges)
+    DT-->>JB: rows (props_json)
+    JB->>JB: relate-db builds .rl on local disk
+    JB->>VO: copy supply_chain.rl + manifest.json
+    end
+
+    rect rgba(110,131,138,0.12)
+    note over BE,VO: B. App startup or POST /api/reload (per app instance)
+    BE->>FA: GET .rl + manifest (app SP, READ_VOLUME)
+    FA->>VO: read file
+    FA-->>BE: bytes to /tmp copy, Last-Modified
+    BE->>RL: connect(path, read_only=True)
+    RL-->>BE: schema (labels, rel types, keys)
+    BE->>BE: swap connection on the query thread
+    end
+
+    rect rgba(110,131,138,0.12)
+    note over UI,FM: C. Natural-language question
+    UI->>BE: POST /api/nl2cypher
+    BE->>FM: schema-grounded prompt + question
+    FM-->>BE: Cypher
+    BE->>RL: execute (10 s timeout, fetch limit + 1)
+    alt Relate rejects the Cypher (one retry)
+        RL-->>BE: error
+        BE->>FM: prompt + failed Cypher + error
+        FM-->>BE: corrected Cypher
+        BE->>RL: execute corrected Cypher
+    end
+    RL-->>BE: nodes, relationships, rows
+    BE-->>UI: graph JSON + Cypher, row count, engine/model ms
+    UI->>UI: D3 force layout renders nodes and edges
+    end
 ```
 
+## How the graph gets updated
+
+**Delta tables are the source of truth. The `.rl` is a derived, read-only snapshot of them.**
+
+1. **Change the Delta tables.** Any SQL works (INSERT, UPDATE, MERGE, or a pipeline that writes them):
+
+   ```sql
+   -- add a supplier and connect it to a part
+   INSERT INTO messer_sandbox_catalog.relate_graph_poc.nodes VALUES ('SUP-061', 'Supplier', 'Acme Castings',
+     '{"id":"SUP-061","name":"Acme Castings","country":"USA","tier":1,"risk_score":0.2}');
+   INSERT INTO messer_sandbox_catalog.relate_graph_poc.edges VALUES ('SUP-061', 'PRT-0001', 'SUPPLIES',
+     '{"unit_price":9.5,"lead_time_days":14,"share_pct":10.0}');
+   ```
+
+2. **Rebuild the `.rl`** with the job `relate_graph_poc_build_graph`: Jobs UI "Run now", or from this repo
+
+   ```bash
+   databricks bundle run build_graph -p messer-sandbox   # bundle run takes the resource key, build_graph
+   ```
+
+   Task `write_delta` only seeds the demo data when the tables are missing (or with job parameter
+   `reseed=true`), so your edits are kept. Task `build_rl` reads both tables with serverless Spark, builds the
+   store with `graph_build/rl_builder.py` (uniqueness constraints on `id`, batched `UNWIND ... CREATE`; edges whose
+   endpoints are missing are skipped and counted), writes it on local disk, then copies it and
+   `supply_chain.manifest.json` into the volume.
+
+3. **Load it in the app.** Click **Reload graph** (or `POST /api/reload`). The app downloads the new file through
+   the Files API, opens it read-only, and swaps the connection on its single query thread, so in-flight
+   queries finish on the old snapshot and a failed reload leaves the old one in place. Reload applies to the
+   **app instance that serves the request**; with several instances, reload each or restart the app
+   (`databricks bundle run relate_graph_viewer -p messer-sandbox`).
+
+The header pill and the "Loaded snapshot" block show the loaded file's build time (from the manifest),
+Last-Modified time, node and relationship counts, and whether the volume now holds a newer file
+(`GET /api/snapshot`, polled every minute).
+
+**What is incremental and what isn't:** only the Delta edits are incremental. Every job run rebuilds the `.rl` in
+full from the tables (under a second for this graph; most of the run is job startup), and a reload replaces the
+whole file in the app. There is no live sync: the app serves the snapshot it last loaded.
+
 For local development (or as a fallback without the job): `python scripts/build_local.py` writes
-`data/supply_chain.rl`; add `--upload` to copy it to the volume with the CLI.
+`data/supply_chain.rl` (plus a manifest); add `--upload` to copy the `.rl` to the volume with the CLI.
 
 ## Deploy with the bundle
 
 ```bash
 databricks bundle validate -p messer-sandbox
 databricks bundle deploy   -p messer-sandbox        # schema, volume, job, app (+ resource bindings)
-databricks bundle run build_graph -p messer-sandbox  # Delta tables + .rl in the volume
+databricks bundle run build_graph -p messer-sandbox  # seed Delta (first run) + build the .rl
 databricks bundle run relate_graph_viewer -p messer-sandbox  # deploy source and start the app
 databricks apps get relate-graph-viewer-poc -p messer-sandbox
 databricks apps logs relate-graph-viewer-poc -p messer-sandbox
@@ -98,7 +197,8 @@ cd app && RELATE_RL_LOCAL_PATH=../data/supply_chain.rl python -m uvicorn main:ap
 
 ## Known limitations
 
-- The `.rl` is loaded once at startup. After rebuilding it, restart the app. Each app instance holds its own copy.
+- The `.rl` is loaded at startup and on Reload. Each app instance holds its own copy, and Reload only refreshes
+  the instance that serves the request.
 - Relate materializes the full result at execute time. The row cap limits what is returned and drawn, and the
   statement timeout bounds runaway queries, but a huge result still costs memory up to Relate's 256 MB
   per-value expression limit. NL2Cypher prompts always ask for a `LIMIT`.

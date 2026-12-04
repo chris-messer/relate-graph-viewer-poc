@@ -1,7 +1,9 @@
-"""Job task 1: generate the demo supply chain and write it as Delta tables.
+"""Job task 1: seed the Delta node/edge tables with the demo supply chain.
 
-Args: --src <dir containing supply_chain.py> --catalog <c> --schema <s>
-Writes <catalog>.<schema>.nodes and <catalog>.<schema>.edges (overwrite).
+Args: --src <dir containing supply_chain.py> --catalog <c> --schema <s> [--reseed true|false]
+Writes <catalog>.<schema>.nodes and <catalog>.<schema>.edges only when they do not
+exist yet, or when --reseed true. Otherwise the tables are left as they are, so edits
+made in Delta flow into the next .rl build.
 """
 import argparse
 import json
@@ -13,6 +15,7 @@ def main():
     ap.add_argument("--src", required=True)
     ap.add_argument("--catalog", required=True)
     ap.add_argument("--schema", required=True)
+    ap.add_argument("--reseed", default="false")
     args = ap.parse_args()
     sys.path.insert(0, args.src)
     from supply_chain import generate
@@ -20,8 +23,14 @@ def main():
     from pyspark.sql import SparkSession
 
     spark = SparkSession.builder.getOrCreate()
-    nodes, edges = generate()
     fq = f"{args.catalog}.{args.schema}"
+    reseed = args.reseed.strip().lower() in ("true", "1", "yes")
+    if not reseed and spark.catalog.tableExists(f"{fq}.nodes") and spark.catalog.tableExists(f"{fq}.edges"):
+        n = spark.table(f"{fq}.nodes").count()
+        e = spark.table(f"{fq}.edges").count()
+        print(f"tables exist ({n} nodes, {e} edges); keeping them. Pass reseed=true to regenerate the demo data.")
+        return
+    nodes, edges = generate()
 
     node_rows = [(n["id"], n["label"], str(n["props"].get("name", n["id"])), json.dumps(n["props"], ensure_ascii=False))
                  for n in nodes]

@@ -1,16 +1,38 @@
 """Embedded Relate graph: opens the .rl read-only and runs Cypher on one thread."""
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 
 import relate
 
 from . import config
+
+MODE_LOCAL = "local file (RELATE_RL_LOCAL_PATH, dev only)"
+MODE_DIRECT = "opened directly from /Volumes (FUSE mount)"
+MODE_DOWNLOAD = "downloaded from the UC volume via the Files API, then opened locally"
+
+
+def _mtime(path: str) -> str:
+    return datetime.fromtimestamp(os.path.getmtime(path), timezone.utc).strftime("%a, %d %b %Y %H:%M:%S GMT")
+
+
+def _manifest_path(rl_path: str) -> str:
+    return os.path.splitext(rl_path)[0] + ".manifest.json"
+
+
+def _read_json(path: str):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
 
 # Relate connections are not shareable across threads (threadsafety=1), so every
 # call runs on this single worker thread.
@@ -83,73 +105,129 @@ class RelateGraph:
         self.conn = None
         self.info: dict = {}
         self.schema: dict = {}
+        self._reload_lock = threading.Lock()
 
     # ---------- lifecycle ----------
     def open(self):
-        _EXEC.submit(self._open).result()
+        return self.reload("startup")
 
-    def _open(self):
-        t0 = time.time()
-        info = {"volume_path": config.RL_VOLUME_PATH, "attempts": []}
-        path = None
+    def reload(self, reason: str = "reload") -> dict:
+        """Fetch the current .rl, open it read-only, then swap it in on the query thread.
+
+        The download happens off the query thread so queries keep running against the
+        old snapshot; the swap itself runs on that thread, so no query ever sees a
+        half-replaced connection.
+        """
+        with self._reload_lock:
+            t0 = time.time()
+            staged = self._stage(prefer_direct=True)
+            try:
+                return _EXEC.submit(self._swap, staged, t0, reason).result()
+            except Exception as e:
+                if staged["open_mode"] != MODE_DIRECT:
+                    raise
+                staged = self._stage(prefer_direct=False)
+                staged["attempts"].append(f"direct open failed: {type(e).__name__}: {e}")
+                return _EXEC.submit(self._swap, staged, t0, reason).result()
+
+    def _stage(self, prefer_direct: bool) -> dict:
+        info = {"volume_path": config.RL_VOLUME_PATH, "attempts": [], "manifest": None}
         if config.RL_LOCAL_PATH:
             path = config.RL_LOCAL_PATH
-            info["open_mode"] = "local file (RELATE_RL_LOCAL_PATH, dev only)"
+            info.update(open_mode=MODE_LOCAL, file_last_modified=_mtime(path), manifest=_read_json(_manifest_path(path)))
+        elif prefer_direct and os.path.exists(config.RL_VOLUME_PATH):
+            path = config.RL_VOLUME_PATH
+            info.update(open_mode=MODE_DIRECT, file_last_modified=_mtime(path), manifest=_read_json(_manifest_path(path)))
         else:
-            if os.path.exists(config.RL_VOLUME_PATH):
-                try:
-                    self.conn = relate.connect(config.RL_VOLUME_PATH, read_only=True)
-                    path = config.RL_VOLUME_PATH
-                    info["open_mode"] = "opened directly from /Volumes (FUSE mount)"
-                except Exception as e:  # fall back to a local copy
-                    info["attempts"].append(f"direct open failed: {type(e).__name__}: {e}")
-            else:
+            if not os.path.exists(config.RL_VOLUME_PATH):
                 info["attempts"].append("/Volumes path not visible in this runtime (no FUSE mount)")
-            if self.conn is None:
-                path = self._download()
-                info["open_mode"] = "downloaded from the UC volume via the Files API, then opened locally"
-        if self.conn is None:
-            self.conn = relate.connect(path, read_only=True)
-        self.conn.statement_timeout = config.STATEMENT_TIMEOUT_S
-        info.update({"opened_path": path, "bytes": os.path.getsize(path), "open_seconds": round(time.time() - t0, 3),
-                     "relate_version": getattr(relate, "__version__", "?"), "read_only": True,
-                     "statement_timeout_s": config.STATEMENT_TIMEOUT_S})
-        self.info = info
-        self.schema = self._schema()
+            path, last_modified = self._download()
+            info.update(open_mode=MODE_DOWNLOAD, file_last_modified=last_modified, manifest=self._download_manifest())
+        info["opened_path"] = path
+        return info
 
-    def _download(self) -> str:
+    def _swap(self, info: dict, t0: float, reason: str) -> dict:
+        new = relate.connect(info["opened_path"], read_only=True)
+        try:
+            new.statement_timeout = config.STATEMENT_TIMEOUT_S
+            schema = self._schema(new)
+        except Exception:
+            new.close()
+            raise
+        old, old_path = self.conn, self.info.get("opened_path")
+        self.conn, self.schema = new, schema
+        info.update({"bytes": os.path.getsize(info["opened_path"]), "open_seconds": round(time.time() - t0, 3),
+                     "relate_version": getattr(relate, "__version__", "?"), "read_only": True,
+                     "statement_timeout_s": config.STATEMENT_TIMEOUT_S, "node_count": schema["node_count"],
+                     "relationship_count": schema["relationship_count"], "loaded_reason": reason,
+                     "loaded_at_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
+        self.info = info
+        if old is not None:
+            old.close()
+        if old_path and old_path != info["opened_path"] and old_path.startswith(config.RL_CACHE_DIR):
+            try:
+                os.remove(old_path)
+            except OSError:
+                pass
+        return info
+
+    def _download(self) -> tuple[str, str | None]:
         os.makedirs(config.RL_CACHE_DIR, exist_ok=True)
-        local = os.path.join(config.RL_CACHE_DIR, os.path.basename(config.RL_VOLUME_PATH))
-        tmp = local + ".part"
-        w = config.workspace_client()
-        resp = w.files.download(config.RL_VOLUME_PATH)
-        with open(tmp, "wb") as f:
+        stem, ext = os.path.splitext(os.path.basename(config.RL_VOLUME_PATH))
+        local = os.path.join(config.RL_CACHE_DIR, f"{stem}.{int(time.time() * 1000)}{ext}")
+        resp = config.workspace_client().files.download(config.RL_VOLUME_PATH)
+        with open(local + ".part", "wb") as f:
             shutil.copyfileobj(resp.contents, f, length=1 << 20)
-        os.replace(tmp, local)
-        return local
+        os.replace(local + ".part", local)
+        return local, resp.last_modified
+
+    def _download_manifest(self):
+        try:
+            resp = config.workspace_client().files.download(_manifest_path(config.RL_VOLUME_PATH))
+            return json.loads(resp.contents.read())
+        except Exception:
+            return None
+
+    def volume_status(self) -> dict:
+        """Compare the loaded snapshot with what is in the volume now (cheap metadata call)."""
+        try:
+            if config.RL_LOCAL_PATH:
+                current = _mtime(config.RL_LOCAL_PATH)
+            elif os.path.exists(config.RL_VOLUME_PATH):
+                current = _mtime(config.RL_VOLUME_PATH)
+            else:
+                current = config.workspace_client().files.get_metadata(config.RL_VOLUME_PATH).last_modified
+            error = None
+        except Exception as e:
+            current, error = None, f"{type(e).__name__}: {e}"
+        loaded = self.info.get("file_last_modified")
+        return {"loaded_last_modified": loaded, "volume_last_modified": current,
+                "newer_available": bool(current and loaded and current != loaded), "error": error}
 
     # ---------- schema ----------
-    def _rows(self, q, params=None):
-        return [dict(r) for r in self.conn.execute(q, params).fetchall()]
+    def _rows(self, q, params=None, conn=None):
+        return [dict(r) for r in (conn or self.conn).execute(q, params).fetchall()]
 
-    def _schema(self) -> dict:
+    def _schema(self, conn) -> dict:
         labels = {}
-        for r in self._rows("MATCH (n) RETURN labels(n)[0] AS label, count(*) AS c ORDER BY c DESC"):
-            sample = self._rows(f"MATCH (n:`{r['label']}`) RETURN n LIMIT 1")[0]["n"]
+        for r in self._rows("MATCH (n) RETURN labels(n)[0] AS label, count(*) AS c ORDER BY c DESC", conn=conn):
+            sample = self._rows(f"MATCH (n:`{r['label']}`) RETURN n LIMIT 1", conn=conn)[0]["n"]
             props = {k: type(v).__name__ for k, v in sample.properties.items()}
             values = {}
             for k, t in props.items():
                 if t != "str" or k == "id":
                     continue
-                vals = [x["v"] for x in self._rows(f"MATCH (n:`{r['label']}`) RETURN DISTINCT n.`{k}` AS v LIMIT 46")]
+                vals = [x["v"] for x in self._rows(f"MATCH (n:`{r['label']}`) RETURN DISTINCT n.`{k}` AS v LIMIT 46",
+                                                   conn=conn)]
                 if len(vals) <= 45:
                     values[k] = sorted(str(v) for v in vals)
             labels[r["label"]] = {"count": r["c"], "properties": props, "example": _props(sample.properties),
                                   "values": values}
         rels = []
         for r in self._rows("MATCH (a)-[r]->(b) RETURN labels(a)[0] AS src, type(r) AS type, labels(b)[0] AS dst, "
-                            "count(*) AS c ORDER BY c DESC"):
-            sample = self._rows(f"MATCH (:`{r['src']}`)-[x:`{r['type']}`]->(:`{r['dst']}`) RETURN x LIMIT 1")[0]["x"]
+                            "count(*) AS c ORDER BY c DESC", conn=conn):
+            sample = self._rows(f"MATCH (:`{r['src']}`)-[x:`{r['type']}`]->(:`{r['dst']}`) RETURN x LIMIT 1",
+                                conn=conn)[0]["x"]
             rels.append({**r, "properties": {k: type(v).__name__ for k, v in sample.properties.items()}})
         return {"labels": labels, "relationships": rels,
                 "node_count": sum(v["count"] for v in labels.values()),

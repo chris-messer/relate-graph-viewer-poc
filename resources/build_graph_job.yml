@@ -2,7 +2,10 @@ resources:
   jobs:
     build_graph:
       name: relate_graph_poc_build_graph
-      description: Generate demo supply-chain data into Delta, then build the Relate .rl from those tables into the UC volume.
+      description: Seed the Delta node/edge tables if missing, then rebuild the Relate .rl from them into the UC volume.
+      parameters:
+        - name: reseed
+          default: "false"
       environments:
         - environment_key: relate
           spec:
@@ -21,6 +24,8 @@ resources:
               - ${var.catalog}
               - --schema
               - ${resources.schemas.relate_graph_poc.name}
+              - --reseed
+              - "{{job.parameters.reseed}}"
         - task_key: build_rl
           depends_on:
             - task_key: write_delta

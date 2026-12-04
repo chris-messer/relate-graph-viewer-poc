@@ -1,5 +1,6 @@
 import logging
 import os
+import socket
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException
@@ -9,6 +10,8 @@ from pydantic import BaseModel, Field
 
 from server import config, llm
 from server.graph import QueryError, graph
+
+INSTANCE = socket.gethostname()
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("relate-poc")
@@ -26,7 +29,6 @@ INITIAL_CYPHER = (
 async def lifespan(_app):
     graph.open()
     log.info("Relate store opened: %s", graph.info)
-    log.info("Graph: %s nodes, %s relationships", graph.schema["node_count"], graph.schema["relationship_count"])
     yield
 
 
@@ -64,6 +66,8 @@ def about():
         "graph": {"nodes": graph.schema["node_count"], "relationships": graph.schema["relationship_count"]},
         "running_in_databricks_app": config.IS_DATABRICKS_APP,
         "initial_cypher": INITIAL_CYPHER,
+        "build_job": "relate_graph_poc_build_graph",
+        "bundle_job_key": "build_graph",
     }
 
 
@@ -120,6 +124,24 @@ def nl2cypher(req: NLReq):
             previous = (gen["cypher"], str(e))
     raise HTTPException(400, detail={"error": attempts[-1]["error"], "cypher": attempts[-1]["cypher"],
                                      "attempts": attempts, "endpoint": config.SERVING_ENDPOINT})
+
+
+@app.get("/api/snapshot")
+def snapshot():
+    return {"loaded": graph.info, **graph.volume_status(),
+            "instance": INSTANCE}
+
+
+@app.post("/api/reload")
+def reload_graph():
+    before = {k: graph.info.get(k) for k in ("file_last_modified", "node_count", "relationship_count")}
+    try:
+        info = graph.reload("POST /api/reload")
+    except Exception as e:
+        log.exception("reload failed")
+        raise HTTPException(500, detail={"error": f"Reload failed, previous snapshot still loaded: {e}"})
+    log.info("Reloaded Relate store: %s", info)
+    return {"before": before, "loaded": info, "instance": INSTANCE}
 
 
 @app.get("/healthz")

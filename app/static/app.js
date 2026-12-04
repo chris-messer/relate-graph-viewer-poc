@@ -400,31 +400,195 @@
   modal.addEventListener('click', ev => { if (ev.target.closest('[data-close]')) modal.hidden = true; });
   document.addEventListener('keydown', ev => { if (ev.key === 'Escape') modal.hidden = true; });
 
-  function archSvg(a) {
-    const box = (x, y, w, h, title, lines, color) => `
+  // ---------- diagrams (inline SVG, explicit coordinates) ----------
+  const DC = { ui: '#57C7E3', be: '#8DCC93', rl: '#FFC454', nl: '#C990C0', fm: '#F79767', fa: '#9DB1B7', vo: '#4C8EDA', jb: '#ECB5C9', dt: '#6FD1C4', line: '#6E838A' };
+  const svgDefs = (id) => `<defs>
+      <marker id="${id}-end" viewBox="0 -5 10 10" refX="9" refY="0" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,-4.5L10,0L0,4.5Z" fill="${DC.line}"/></marker>
+      <marker id="${id}-start" viewBox="0 -5 10 10" refX="1" refY="0" markerWidth="7" markerHeight="7" orient="auto"><path d="M10,-4.5L0,0L10,4.5Z" fill="${DC.line}"/></marker>
+    </defs>`;
+  const dBox = (x, y, w, h, title, lines, color) => `
       <rect x="${x}" y="${y}" width="${w}" height="${h}" rx="10" fill="#132027" stroke="${color}" stroke-width="1.6"/>
-      <text x="${x + 12}" y="${y + 22}" fill="${color}" font-size="12.5" font-weight="700">${esc(title)}</text>
-      ${lines.map((l, i) => `<text x="${x + 12}" y="${y + 42 + i * 16}" fill="#C9D5D9" font-size="11">${esc(l)}</text>`).join('')}`;
-    const arrow = (x1, y1, x2, y2, label, lx, ly) => `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="#6E838A" stroke-width="1.6" marker-end="url(#arch-ar)"/>${label ? `<text x="${lx}" y="${ly}" fill="#8FA3A9" font-size="10.5" text-anchor="middle">${esc(label)}</text>` : ''}`;
-    const vol = a.store.volume_path, ep = a.serving_endpoint;
-    return `<svg class="arch" viewBox="0 0 1040 400" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Architecture diagram">
-      <defs><marker id="arch-ar" viewBox="0 -5 10 10" refX="9" refY="0" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,-4.5L10,0L0,4.5Z" fill="#6E838A"/></marker></defs>
-      ${box(20, 30, 230, 120, 'Browser', ['index.html + app.js (vanilla JS)', 'D3 v7 force layout (vendored)', 'zoom · pan · drag · details', 'no Neo4j Browser / Bloom / NVL'], '#57C7E3')}
-      <rect x="300" y="14" width="420" height="250" rx="14" fill="none" stroke="#2A3C43" stroke-dasharray="5 4"/>
-      <text x="314" y="34" fill="#8FA3A9" font-size="11" font-weight="700">DATABRICKS APP CONTAINER (one Python process)</text>
-      ${box(318, 46, 384, 70, 'FastAPI (uvicorn)', ['/api/graph · /api/cypher · /api/nl2cypher · /api/schema · /api/about', 'serves the static JS/D3 frontend'], '#8DCC93')}
-      ${box(318, 132, 186, 118, 'Relate (embedded)', [`relate-db ${a.store.relate_version}`, 'read_only=True', `timeout ${a.guardrails.statement_timeout_s}s · cap ${a.guardrails.max_row_limit}`, 'fetch limit+1 → truncation'], '#FFC454')}
-      ${box(516, 132, 186, 118, 'NL2Cypher', ['schema-grounded prompt', 'labels · rel types · keys', 'examples · retry once', 'on Relate error'], '#C990C0')}
-      ${box(790, 46, 230, 90, 'FMAPI serving endpoint', [ep, 'app resource: CAN_QUERY', 'auth: app service principal'], '#F79767')}
-      ${box(790, 180, 230, 108, 'UC Volume (.rl file)', [vol.split('/').slice(0, 3).join('/') + '/', vol.split('/').slice(3, 5).join('/') + '/', vol.split('/').slice(5).join('/'), 'app resource: READ_VOLUME'], '#4C8EDA')}
-      ${box(300, 300, 300, 84, 'Delta tables (source of truth)', [`${a.uc_schema}.nodes`, `${a.uc_schema}.edges`], '#6FD1C4')}
-      ${box(660, 310, 360, 74, 'Build job (serverless)', ['Spark reads Delta → relate-db builds .rl', '→ copied into the UC volume'], '#ECB5C9')}
-      ${arrow(250, 90, 316, 82, 'HTTPS', 275, 104)}
-      ${arrow(702, 190, 788, 100, 'chat completions', 750, 136)}
-      ${arrow(788, 240, 506, 200, 'startup: read .rl', 652, 238)}
-      ${arrow(600, 342, 658, 342, '', 0, 0)}
-      ${arrow(880, 308, 880, 288, '', 0, 0)}
+      <text x="${x + 14}" y="${y + 24}" fill="${color}" font-size="12.5" font-weight="700">${esc(title)}</text>
+      ${lines.map((l, i) => `<text x="${x + 14}" y="${y + 45 + i * 17}" fill="#C9D5D9" font-size="11">${esc(l)}</text>`).join('')}`;
+  const dPath = (id, d, both) => `<path d="${d}" fill="none" stroke="${DC.line}" stroke-width="1.6" marker-end="url(#${id}-end)"${both ? ` marker-start="url(#${id}-start)"` : ''}/>`;
+  const dBadge = (x, y, t, color) => `<circle cx="${x}" cy="${y}" r="10" fill="#0B1214" stroke="${color}" stroke-width="1.6"/><text x="${x}" y="${y}" dy="0.35em" fill="${color}" font-size="10.5" font-weight="700" text-anchor="middle">${t}</text>`;
+  const dLane = (x, y, t, color) => `<text x="${x}" y="${y}" fill="${color}" font-size="10.5" font-weight="700" letter-spacing="1.6">${t}</text>`;
+
+  function archSvg(a) {
+    const vol = a.store.volume_path.split('/');
+    const schema = a.uc_schema.split('.').pop();
+    const id = 'arch';
+    return `<svg class="arch" viewBox="0 0 1100 450" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Architecture: runtime lane and data lane">
+      ${svgDefs(id)}
+      ${dLane(20, 26, 'RUNTIME LANE', DC.ui)}
+      ${dBox(20, 56, 210, 92, 'Browser', ['index.html + app.js', 'D3 v7 force graph (vendored)', 'zoom · pan · drag · details'], DC.ui)}
+      <rect x="290" y="40" width="540" height="204" rx="14" fill="none" stroke="#2A3C43" stroke-dasharray="5 4"/>
+      <text x="306" y="60" fill="#8FA3A9" font-size="10.5" font-weight="700" letter-spacing="1">DATABRICKS APP · ONE PYTHON PROCESS</text>
+      ${dBox(306, 72, 508, 52, 'FastAPI (uvicorn)', [], DC.be)}
+      <text x="450" y="96" fill="#C9D5D9" font-size="11">/api/graph · /api/cypher · /api/nl2cypher · /api/reload · UI</text>
+      ${dBox(306, 148, 230, 84, 'Relate (embedded)', [`relate-db ${a.store.relate_version} · read-only`, `timeout ${a.guardrails.statement_timeout_s}s · row cap ${a.guardrails.max_row_limit}`], DC.rl)}
+      ${dBox(584, 148, 230, 84, 'NL2Cypher', ['schema-grounded prompt', 'retry once on Relate error'], DC.nl)}
+      ${dBox(880, 148, 200, 84, 'FMAPI endpoint', [a.serving_endpoint, 'CAN_QUERY · app SP'], DC.fm)}
+      ${dPath(id, 'M232,98 H304', true)}${dBadge(262, 98, '1', DC.ui)}
+      ${dPath(id, 'M421,124 V146')}
+      ${dPath(id, 'M699,124 V146')}
+      ${dPath(id, 'M816,190 H878', true)}${dBadge(855, 190, '2', DC.fm)}
+      ${dPath(id, 'M582,190 H538')}${dBadge(560, 190, '3', DC.rl)}
+
+      ${dLane(20, 300, 'DATA LANE', DC.dt)}
+      ${dBox(20, 330, 260, 100, 'Delta tables (source of truth)', [`${schema}.nodes`, `${schema}.edges`, 'edit with SQL / MERGE'], DC.dt)}
+      ${dBox(340, 330, 240, 100, 'Build job (serverless)', ['Spark reads Delta', 'relate-db builds the .rl', 'full rebuild, ~1 s at this size'], DC.jb)}
+      ${dBox(640, 330, 240, 100, 'UC Volume (.rl snapshot)', [vol.slice(0, 3).join('/') + '/', vol.slice(3, 5).join('/') + '/', vol.slice(5).join('/')], DC.vo)}
+      ${dPath(id, 'M282,380 H338')}${dBadge(310, 380, 'A', DC.dt)}
+      ${dPath(id, 'M582,380 H638')}${dBadge(610, 380, 'B', DC.jb)}
+      ${dPath(id, 'M700,328 V272 H421 V234')}${dBadge(560, 272, 'C', DC.vo)}
+      <text x="578" y="264" fill="#8FA3A9" font-size="10.5">Files API download at startup or Reload</text>
     </svg>`;
+  }
+
+  const ARCH_LEGEND = (a) => `<div class="legend-cols"><ol class="legend-list">
+      <li><b>1</b> Browser ⇄ FastAPI: HTTPS JSON (graph, Cypher, NL questions, reload).</li>
+      <li><b>2</b> NL2Cypher ⇄ <code>${esc(a.serving_endpoint)}</code>: schema-grounded prompt in, Cypher out (app service principal).</li>
+      <li><b>3</b> Cypher runs on Relate: read-only, ${a.guardrails.statement_timeout_s}s timeout, fetch limit + 1 to report truncation.</li></ol><ol class="legend-list">
+      <li><b>A</b> Build job reads the Delta tables with serverless Spark.</li>
+      <li><b>B</b> relate-db writes the <code>.rl</code> on local disk; it is copied into the volume with a manifest.</li>
+      <li><b>C</b> App downloads the <code>.rl</code> (Files API, READ_VOLUME) and opens it read-only, at startup or on Reload.</li>
+    </ol></div>`;
+
+  function seqSvg(a) {
+    const P = [
+      ['ui', 'Browser UI', 'D3 v7'], ['be', 'App backend', 'FastAPI'], ['rl', 'Relate', 'embedded, read-only'],
+      ['fm', 'FMAPI', 'serving endpoint'], ['fa', 'Files API', 'app SP'], ['vo', 'UC Volume', '.rl + manifest'],
+      ['jb', 'Build job', 'serverless Spark'], ['dt', 'Delta tables', 'nodes · edges'],
+    ];
+    const X = Object.fromEntries(P.map(([k], i) => [k, 84 + i * 133]));
+    const steps = [
+      ['sec', 'A · Build or refresh: job relate_graph_poc_build_graph'],
+      ['msg', 'jb', 'dt', 'spark.table(nodes), spark.table(edges)'],
+      ['ret', 'dt', 'jb', 'rows (props_json)'],
+      ['self', 'jb', 'relate-db builds .rl on local disk'],
+      ['msg', 'jb', 'vo', 'copy supply_chain.rl + manifest.json'],
+      ['sec', 'B · App startup or POST /api/reload (per app instance)'],
+      ['msg', 'be', 'fa', 'GET .rl + manifest (READ_VOLUME)'],
+      ['msg', 'fa', 'vo', 'read file'],
+      ['ret', 'fa', 'be', 'bytes → /tmp copy, Last-Modified'],
+      ['msg', 'be', 'rl', 'connect(path, read_only=True)'],
+      ['ret', 'rl', 'be', 'schema: labels · rel types · keys'],
+      ['self', 'be', 'swap connection on the query thread'],
+      ['sec', 'C · Natural-language question'],
+      ['msg', 'ui', 'be', 'POST /api/nl2cypher'],
+      ['msg', 'be', 'fm', 'schema-grounded prompt + question'],
+      ['ret', 'fm', 'be', 'Cypher'],
+      ['msg', 'be', 'rl', 'execute: 10 s timeout, fetch limit + 1'],
+      ['alt', 'If Relate rejects the Cypher (one retry)'],
+      ['ret', 'rl', 'be', 'error'],
+      ['msg', 'be', 'fm', 'prompt + failed Cypher + error'],
+      ['ret', 'fm', 'be', 'corrected Cypher'],
+      ['msg', 'be', 'rl', 'execute corrected Cypher'],
+      ['end'],
+      ['ret', 'rl', 'be', 'nodes · relationships · rows'],
+      ['ret', 'be', 'ui', 'graph JSON + Cypher, rows, engine/model ms'],
+      ['self', 'ui', 'D3 force layout renders nodes and edges'],
+    ];
+    const W = 1100, top = 64;
+    let y = top + 18, n = 0, out = [], bands = [], frame = null;
+    const tw = (s) => s.length * 6 + 12;
+    const label = (x, yy, s, anchor = 'middle') => {
+      const w = tw(s), rx = anchor === 'middle' ? x - w / 2 : anchor === 'start' ? x - 4 : x - w + 4;
+      return `<rect x="${rx}" y="${yy - 12}" width="${w}" height="16" rx="4" fill="#0E181C"/><text x="${x}" y="${yy}" fill="#DCE5E8" font-size="10.5" text-anchor="${anchor}">${esc(s)}</text>`;
+    };
+    for (const s of steps) {
+      if (s[0] === 'sec') { bands.push(`<rect x="10" y="${y - 2}" width="${W - 20}" height="24" rx="6" fill="#16262D"/><text x="22" y="${y + 14}" fill="#8FA3A9" font-size="10.5" font-weight="700" letter-spacing="1">${esc(s[1].toUpperCase())}</text>`); y += 44; continue; }
+      if (s[0] === 'alt') { frame = { y0: y - 6, t: s[1] }; y += 36; continue; }
+      if (s[0] === 'end') {
+        const x0 = X.be - 50, x1 = X.fm + 66;
+        out.push(`<rect x="${x0}" y="${frame.y0}" width="${x1 - x0}" height="${y - frame.y0 - 10}" rx="6" fill="none" stroke="#C990C0" stroke-dasharray="4 3"/><rect x="${x0}" y="${frame.y0}" width="${tw(frame.t) + 28}" height="18" rx="4" fill="#2A1F2C"/><text x="${x0 + 8}" y="${frame.y0 + 13}" fill="#E1B8DA" font-size="10.5" font-weight="700">alt · ${esc(frame.t)}</text>`);
+        y += 6; continue;
+      }
+      n += 1;
+      const txt = `${n}. ${s[s.length - 1]}`;
+      if (s[0] === 'self') {
+        const x = X[s[1]], left = x + 36 + tw(txt) > W - 10;
+        const d = left ? `M${x},${y} h-28 v16 h26` : `M${x},${y} h28 v16 h-26`;
+        out.push(`<path d="${d}" fill="none" stroke="${DC.line}" stroke-width="1.5" marker-end="url(#seq-end)"/>`);
+        out.push(label(left ? x - 36 : x + 36, y + 12, txt, left ? 'end' : 'start'));
+        y += 50; continue;
+      }
+      const xa = X[s[1]], xb = X[s[2]], dir = Math.sign(xb - xa);
+      out.push(`<line x1="${xa}" y1="${y}" x2="${xb - dir * 2}" y2="${y}" stroke="${DC.line}" stroke-width="1.5"${s[0] === 'ret' ? ' stroke-dasharray="5 4"' : ''} marker-end="url(#seq-end)"/>`);
+      out.push(label((xa + xb) / 2, y - 6, txt));
+      y += 34;
+    }
+    const H = y + 6;
+    const heads = P.map(([k, t, sub]) => `
+      <line x1="${X[k]}" y1="${top}" x2="${X[k]}" y2="${H - 8}" stroke="#2A3C43" stroke-dasharray="3 4"/>
+      <rect x="${X[k] - 62}" y="10" width="124" height="${top - 16}" rx="9" fill="#132027" stroke="${DC[k]}" stroke-width="1.6"/>
+      <text x="${X[k]}" y="30" fill="${DC[k]}" font-size="12" font-weight="700" text-anchor="middle">${t}</text>
+      <text x="${X[k]}" y="45" fill="#A9BBC0" font-size="10" text-anchor="middle">${sub}</text>`).join('');
+    return `<svg class="arch" viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Sequence diagram: build, load and query flows">
+      ${svgDefs('seq')}${bands.join('')}${heads}${out.join('')}</svg>`;
+  }
+
+  // ---------- snapshot / reload ----------
+  const fmtTime = (s) => { if (!s) return '—'; const d = new Date(s); return isNaN(d) ? s : d.toISOString().replace('T', ' ').slice(0, 16) + ' UTC'; };
+  function snapshotLine(st) {
+    const m = st.manifest || {};
+    return `${fmtTime(m.built_at_utc || st.file_last_modified)} · ${(st.node_count ?? 0).toLocaleString()} nodes · ${(st.relationship_count ?? 0).toLocaleString()} rels`;
+  }
+  async function refreshSnapshot() {
+    try {
+      const s = await api('/api/snapshot');
+      const pill = $('snapPill');
+      if (pill) {
+        pill.classList.toggle('stale', s.newer_available);
+        pill.title = `Loaded ${fmtTime(s.loaded.loaded_at_utc)} (${s.loaded.loaded_reason}); file last modified ${s.loaded_last_modified || '—'}; volume now ${s.volume_last_modified || '—'}`;
+        pill.querySelector('.tag').textContent = s.newer_available ? 'newer in volume' : '';
+      }
+      const box = $('snapBox');
+      if (box) box.innerHTML = snapshotHtml(s);
+    } catch (e) { /* non-fatal */ }
+  }
+  function snapshotHtml(s) {
+    const st = s.loaded, m = st.manifest || {};
+    return `<dl class="kv">
+      <dt>file</dt><dd><code>${esc(st.volume_path)}</code></dd>
+      <dt>built</dt><dd>${esc(fmtTime(m.built_at_utc))}${m.source_tables ? ` from ${esc(m.source_tables.join(', '))}` : ''}</dd>
+      <dt>last modified</dt><dd>${esc(st.file_last_modified || '—')}</dd>
+      <dt>loaded</dt><dd>${esc(fmtTime(st.loaded_at_utc))} (${esc(st.loaded_reason)}, ${st.open_seconds}s, ${(st.bytes / 1048576).toFixed(2)} MB)</dd>
+      <dt>contents</dt><dd>${st.node_count.toLocaleString()} nodes · ${st.relationship_count.toLocaleString()} relationships</dd>
+      <dt>volume now</dt><dd>${esc(s.volume_last_modified || '—')} ${s.newer_available ? '<b class="warnt">newer than loaded: click Reload graph</b>' : '(same as loaded)'}</dd>
+      <dt>instance</dt><dd><code>${esc(s.instance)}</code></dd></dl>`;
+  }
+  async function reloadGraph() {
+    const b = $('reloadBtn');
+    b.disabled = true; b.textContent = 'Reloading…';
+    try {
+      const r = await api('/api/reload', {});
+      const bf = r.before;
+      toast(`Reloaded: ${bf.node_count}→${r.loaded.node_count} nodes, ${bf.relationship_count}→${r.loaded.relationship_count} rels`);
+      refreshSnapshot();
+      renderAbout(await api('/api/about'));
+      await loadInitial();
+    } catch (e) { toast(e.message); }
+    finally { b.disabled = false; b.textContent = 'Reload graph'; refreshSnapshot(); }
+  }
+  $('reloadBtn').onclick = reloadGraph;
+
+  function updateHtml(a) {
+    const fq = a.uc_schema;
+    return `<ol class="steps">
+      <li><b>Change the Delta tables</b> (the source of truth). Any SQL works: INSERT, UPDATE, MERGE, or a pipeline that writes them.
+<pre>-- add a supplier and connect it to a part
+INSERT INTO ${esc(fq)}.nodes VALUES ('SUP-061', 'Supplier', 'Acme Castings',
+  '{"id":"SUP-061","name":"Acme Castings","country":"USA","tier":1,"risk_score":0.2}');
+INSERT INTO ${esc(fq)}.edges VALUES ('SUP-061', 'PRT-0001', 'SUPPLIES',
+  '{"unit_price":9.5,"lead_time_days":14,"share_pct":10.0}');</pre></li>
+      <li><b>Rebuild the .rl</b> with the job <code>${esc(a.build_job)}</code> (Jobs UI "Run now", or from the repo:
+        <code>databricks bundle run ${esc(a.bundle_job_key)} -p &lt;profile&gt;</code>). It keeps existing tables (seeds only if missing, or with <code>reseed=true</code>), reads them, writes a new <code>.rl</code> and manifest to the volume.</li>
+      <li><b>Load it in the app</b>: click <b>Reload graph</b> (top right) or <code>POST /api/reload</code>. The app downloads the new file, opens it read-only, and swaps the connection on its query thread, so in-flight queries finish on the old snapshot. Reload applies to the <b>app instance that serves the request</b>; with several instances, reload each or restart the app.</li>
+    </ol>
+    <p class="note"><b>What is incremental:</b> only the Delta edits. The <code>.rl</code> is a derived, read-only snapshot and is rebuilt in full from the tables on every job run (under a second for this graph; the run time is mostly job startup). Reload replaces the whole file in the app. There is no live sync: the app serves the snapshot it last loaded, shown below and in the header.</p>
+    <h4>Loaded snapshot</h4><div id="snapBox"></div>`;
   }
 
   function renderAbout(a) {
@@ -433,28 +597,36 @@
     $('pills').innerHTML = `
       <span class="pill" title="Graph engine"><b>ENGINE</b> Relate ${esc(a.store.relate_version)} · embedded · read-only</span>
       <span class="pill" title="${esc(a.store.volume_path)}"><b>STORE</b> ${esc(a.store.volume_path)}</span>
+      <span class="pill" id="snapPill"><b>SNAPSHOT</b> ${esc(snapshotLine(a.store))} <span class="tag"></span></span>
       <span class="pill"><b>NL2CYPHER</b> ${esc(a.serving_endpoint)}</span>`;
     $('foot').innerHTML = `<span><b>Viz</b> custom JS + D3 v7</span><span><b>Engine</b> Relate ${esc(a.store.relate_version)} in-process</span><span><b>Store</b> ${esc(a.store.volume_path)}</span><span><b>Opened</b> ${esc(a.store.open_mode)}</span><span><b>Guardrails</b> read-only · ${a.guardrails.statement_timeout_s}s timeout · row cap ≤ ${a.guardrails.max_row_limit}</span><span><b>Auth</b> ${esc(a.auth)}</span>`;
     $('howBody').innerHTML = `
       <div class="facts">
         <div class="fact"><div class="k">Visualization</div><div class="v">Custom vanilla JavaScript + <b>D3 v7</b> (force-directed layout, zoom/pan, drag, click for details). D3 is vendored at <code>/static/vendor/d3.v7.min.js</code>. <b>No Neo4j Browser, Bloom or NVL.</b></div></div>
-        <div class="fact"><div class="k">Graph engine</div><div class="v"><b>Relate ${esc(a.store.relate_version)}</b> (Python package <code>relate-db</code>), an embedded Cypher database running <b>inside this app's Python process</b>. There is no database server. Every node on the canvas was fetched by it.</div></div>
-        <div class="fact"><div class="k">Graph storage</div><div class="v">A single Relate <code>.rl</code> file in a Unity Catalog volume:<br><code>${esc(a.store.volume_path)}</code><br>At startup: ${esc(a.store.open_mode)} (${(a.store.bytes / 1048576).toFixed(2)} MB, ${a.store.open_seconds}s).</div></div>
-        <div class="fact"><div class="k">NL2Cypher</div><div class="v">Questions go to the Foundation Model API serving endpoint <code>${esc(a.serving_endpoint)}</code>, bound to the app as a resource and called with the app's service principal. The prompt carries the live graph schema (labels, relationship types, property keys, known values) plus example queries. If Relate rejects the Cypher, the error is fed back once for a retry.</div></div>
-        <div class="fact"><div class="k">Guardrails</div><div class="v">Connection opened <b>read-only</b>; per-statement timeout <b>${a.guardrails.statement_timeout_s}s</b>; rows fetched with a cap (limit + 1, so truncation is reported), max <b>${a.guardrails.max_row_limit}</b>; ${esc(a.guardrails.blocked)} blocked.</div></div>
-        <div class="fact"><div class="k">Data pipeline</div><div class="v">${esc(a.data_build)}. Delta tables <code>${esc(a.uc_schema)}.nodes</code> and <code>.edges</code> are the source of truth.</div></div>
+        <div class="fact"><div class="k">Graph engine</div><div class="v"><b>Relate ${esc(a.store.relate_version)}</b> (<code>relate-db</code>), an embedded Cypher database running <b>inside this app's Python process</b>. No database server. Every node on the canvas was fetched by it.</div></div>
+        <div class="fact"><div class="k">Graph storage</div><div class="v">One Relate <code>.rl</code> file in a Unity Catalog volume:<br><code>${esc(a.store.volume_path)}</code><br>${esc(a.store.open_mode)}.</div></div>
+        <div class="fact"><div class="k">NL2Cypher</div><div class="v">FMAPI endpoint <code>${esc(a.serving_endpoint)}</code>, bound as an app resource and called with the app's service principal. The prompt carries the live schema (labels, relationship types, property keys, known values) and examples; a Relate error is fed back once for a retry.</div></div>
+        <div class="fact"><div class="k">Guardrails</div><div class="v"><b>Read-only</b> connection; <b>${a.guardrails.statement_timeout_s}s</b> statement timeout; fetch limit + 1 so truncation is reported (max <b>${a.guardrails.max_row_limit}</b>); ${esc(a.guardrails.blocked)} blocked.</div></div>
+        <div class="fact"><div class="k">Data pipeline</div><div class="v">Delta tables <code>${esc(a.uc_schema)}.nodes</code> / <code>.edges</code> are the source of truth. The job <code>${esc(a.build_job)}</code> builds the <code>.rl</code> snapshot from them.</div></div>
       </div>
       <h4>Architecture</h4>
       ${archSvg(a)}
+      ${ARCH_LEGEND(a)}
+      <h4>Sequence: build, load, query</h4>
+      ${seqSvg(a)}
+      <h4>How the graph gets updated</h4>
+      ${updateHtml(a)}
       <h4>Per query</h4>
       <ul><li>The <b>Last query</b> card shows the generated Cypher, row count, whether the row cap truncated the result, <b>Relate engine time</b> and <b>model time</b>, plus each model attempt.</li>
       <li>Initial view: <code>${esc(a.initial_cypher.replace(/\n/g, ' '))}</code></li>
-      <li>Graph size: ${a.graph.nodes.toLocaleString()} nodes, ${a.graph.relationships.toLocaleString()} relationships. Running in a Databricks App: <b>${a.running_in_databricks_app ? 'yes' : 'no (local dev)'}</b>.</li></ul>`;
+      <li>Running in a Databricks App: <b>${a.running_in_databricks_app ? 'yes' : 'no (local dev)'}</b>.</li></ul>`;
     if (!selected) renderPanel(null);
+    refreshSnapshot();
   }
 
   // ---------- boot ----------
   api('/api/about').then(renderAbout).catch(e => { $('pills').innerHTML = `<span class="pill">about failed: ${esc(e.message)}</span>`; });
   renderPanel(null);
   loadInitial();
+  setInterval(refreshSnapshot, 60000);
 })();

@@ -42,7 +42,11 @@ def build_rl(nodes: list[dict], edges: list[dict], out_path: str) -> dict:
                 conn.execute(f"UNWIND $rows AS r CREATE (n:{label}) SET n = r", {"rows": rows[i:i + BATCH]})
 
         grouped: dict[tuple[str, str, str], list[dict]] = defaultdict(list)
+        dangling = 0
         for e in edges:
+            if e["src"] not in label_of or e["dst"] not in label_of:
+                dangling += 1
+                continue
             key = (label_of[e["src"]], _ident(e["type"]), label_of[e["dst"]])
             grouped[key].append({"s": e["src"], "d": e["dst"], "p": e["props"] or {}})
         for (sl, et, dl), rows in grouped.items():
@@ -57,5 +61,6 @@ def build_rl(nodes: list[dict], edges: list[dict], out_path: str) -> dict:
             conn.flush()
     finally:
         conn.close()
-    return {"nodes": n_count, "relationships": e_count, "seconds": round(time.time() - t0, 3),
+    return {"nodes": n_count, "relationships": e_count, "skipped_dangling_edges": dangling,
+            "seconds": round(time.time() - t0, 3),
             "bytes": os.path.getsize(out_path), "path": out_path}
